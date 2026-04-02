@@ -1,0 +1,227 @@
+<!DOCTYPE html>
+<html>
+<head>
+<title>i-harmonium (debug)</title>
+<style>
+body {
+  background: #2c1a12;
+  color: #f4e4bc;
+  font-family: serif;
+  text-align: center;
+  padding: 20px;
+}
+.piano {
+  display: flex;
+  justify-content: center;
+  margin: 40px;
+  flex-wrap: wrap;
+}
+.key {
+  border: 2px solid #f4e4bc;
+  width: 60px;
+  height: 200px;
+  margin: 2px;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  padding-bottom: 10px;
+  font-weight: bold;
+  border-radius: 0 0 5px 5px;
+  background: #3e2a1f;
+}
+.black {
+  background: #1a100b;
+  color: white;
+  height: 120px;
+  width: 40px;
+  margin-left: -20px;
+  margin-right: -20px;
+  z-index: 2;
+}
+.active {
+  background: #d4a373 !important;
+  color: #2c1a12;
+}
+#bellows-meter {
+  width: 400px;
+  height: 12px;
+  border: 1px solid #f4e4bc;
+  margin: 20px auto;
+  border-radius: 10px;
+  overflow: hidden;
+}
+#fill {
+  width: 0%;
+  height: 100%;
+  background: #d4a373;
+  transition: width 0.05s linear;
+}
+button {
+  background: #d4a373;
+  border: none;
+  color: #2c1a12;
+  padding: 10px 20px;
+  font-size: 16px;
+  margin: 10px;
+  border-radius: 5px;
+  cursor: pointer;
+}
+</style>
+</head>
+<body>
+
+<h1>i-harmonium (debug)</h1>
+<p id="status">Click anywhere or press Test Beep</p>
+
+<button id="testBeep">🔊 Test Beep (should be loud)</button>
+
+<div id="bellows-meter">
+  <div id="fill"></div>
+</div>
+<h3 id="angle">Bellows: 0</h3>
+
+<div class="piano">
+  <div id="key-a" class="key">C</div>
+  <div id="key-w" class="key black">C#</div>
+  <div id="key-s" class="key">D</div>
+  <div id="key-e" class="key black">D#</div>
+  <div id="key-d" class="key">E</div>
+  <div id="key-f" class="key">F</div>
+  <div id="key-t" class="key black">F#</div>
+  <div id="key-g" class="key">G</div>
+  <div id="key-y" class="key black">G#</div>
+  <div id="key-h" class="key">A</div>
+  <div id="key-u" class="key black">A#</div>
+  <div id="key-j" class="key">B</div>
+  <div id="key-k" class="key">C (high)</div>
+</div>
+
+<script>
+// ---------- Audio setup ----------
+let audioCtx;
+let masterGain;
+let bellows = 0.5;          // starting volume
+let activeNotes = {};
+
+// Note frequencies
+const notes = {
+  a:261.63, w:277.18, s:293.66, e:311.13, d:329.63,
+  f:349.23, t:369.99, g:392.00, y:415.30, h:440.00,
+  u:466.16, j:493.88, k:523.25
+};
+
+// Create audio context (only after user interaction)
+function initAudio() {
+  if (audioCtx) return;
+  audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+  masterGain = audioCtx.createGain();
+  masterGain.gain.value = 0.8;          // initial master volume
+  masterGain.connect(audioCtx.destination);
+  document.getElementById("status").innerText = "✅ Audio ready";
+  console.log("Audio context created");
+}
+
+// Ensure context is running (required by Safari)
+async function ensureAudio() {
+  if (!audioCtx) initAudio();
+  if (audioCtx && audioCtx.state === 'suspended') {
+    await audioCtx.resume();
+    console.log("Audio context resumed");
+  }
+}
+
+// Test beep – uses the same master gain
+document.getElementById("testBeep").addEventListener("click", async () => {
+  await ensureAudio();
+  if (!audioCtx) return;
+
+  const osc = audioCtx.createOscillator();
+  const gain = audioCtx.createGain();
+  osc.frequency.value = 440;
+  gain.gain.value = 0.8;                 // loud
+  osc.connect(gain).connect(masterGain);
+  osc.start();
+  osc.stop(audioCtx.currentTime + 0.3);
+  console.log("Test beep played");
+});
+
+// Click anywhere to init (but we also init on key)
+window.addEventListener("click", initAudio, { once: true });
+
+// ---------- WebSocket (camera) ----------
+const socket = new WebSocket("ws://localhost:8765");
+
+socket.onopen = () => console.log("WebSocket connected");
+socket.onerror = (err) => console.error("WebSocket error", err);
+
+socket.onmessage = (event) => {
+  try {
+    let data = JSON.parse(event.data);
+    let value = data.angle;               // 0..100 from Python
+    document.getElementById("angle").innerText = "Bellows: " + value;
+
+    // Map to 0.2 .. 1.0 (never silent)
+    let newBellows = 0.2 + (value / 100) * 0.8;
+    bellows = Math.min(1, Math.max(0.2, newBellows));
+    console.log("Received bellows =", bellows);
+  } catch (e) {
+    console.error("Bad WebSocket message", e);
+  }
+};
+
+// ---------- Bellows decay & meter ----------
+setInterval(() => {
+  // Decay but never below 0.2
+  bellows = Math.max(0.2, bellows * 0.96);
+
+  // Update meter
+  document.getElementById("fill").style.width = (bellows * 100) + "%";
+
+  // Apply to master gain
+  if (masterGain) {
+    masterGain.gain.value = bellows;
+    console.log("Master gain set to", bellows);  // see this in console
+  }
+}, 50);
+
+// ---------- Keyboard ----------
+window.onkeydown = async (e) => {
+  let key = e.key.toLowerCase();
+
+  // Resume audio on first key
+  await ensureAudio();
+
+  if (notes[key] && !activeNotes[key] && audioCtx) {
+    let osc = audioCtx.createOscillator();
+    let gain = audioCtx.createGain();
+
+    osc.type = "sawtooth";
+    osc.frequency.value = notes[key];
+
+    gain.gain.value = 0.9;                 // loud per-note
+
+    osc.connect(gain);
+    gain.connect(masterGain);
+    osc.start();
+
+    activeNotes[key] = { osc, gain };
+    console.log(`Playing ${key} (${notes[key]} Hz)`);
+
+    let el = document.getElementById("key-" + key);
+    if (el) el.classList.add("active");
+  }
+};
+
+window.onkeyup = (e) => {
+  let key = e.key.toLowerCase();
+  if (activeNotes[key]) {
+    activeNotes[key].osc.stop();
+    delete activeNotes[key];
+    let el = document.getElementById("key-" + key);
+    if (el) el.classList.remove("active");
+  }
+};
+</script>
+
+</body>
+</html>
